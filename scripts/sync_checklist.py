@@ -20,8 +20,8 @@ import urllib.request
 from urllib.parse import quote
 
 ITEM_RE = re.compile(r"^-\s*\[([A-Za-z]+\d+)\]\s*(.*)$")
-DEFAULT_AUTHORITY = "/root/skill-repos/auto-organize/references/联动判断清单.md"
-DEFAULT_BACKUP = ("/root/skill-repos/g9-physics/references/联动判断清单.local.md")
+DEFAULT_AUTHORITY = "D:/dsh-workspace/skill-repos/auto-organize/references/联动判断清单.md"
+DEFAULT_BACKUP = "D:/dsh-workspace/skill-repos/g9-physics/references/联动判断清单.local.md"
 DEFAULT_URL = quote("https://raw.githubusercontent.com/PGYMT/"
                     "dsh-auto-organize-work-files-skill/main/references/联动判断清单.md",
                     safe=":/")
@@ -157,7 +157,7 @@ def main(argv=None):
         text = build_backup(authority_items, backup_only, source,
                             len(same), diff, 0, records)
         os.makedirs(os.path.dirname(args.backup), exist_ok=True)
-        with open(args.backup, "w", encoding="utf-8") as f:
+        with open(args.backup, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
         print(f"已写入本地备份：{args.backup}")
     else:

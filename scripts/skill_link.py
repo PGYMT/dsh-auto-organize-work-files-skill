@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""技能软链的建立、校验与备份。
+"""技能入口（Windows 目录联接 / Linux 软链）的建立、校验与备份。
 
-运行入口是软链：~/.dsh/skills/<技能名> -> 权威源（独立仓库的本地克隆）。
-本脚本只维护这条软链和自包含备份；技能内容一律在权威源里编辑。
+运行入口是目录联接（Windows，junction）或软链接（Linux/WSL）：
+~/.dsh/skills/<技能名> -> 权威源（独立仓库的本地克隆）。
+本脚本只维护这个入口和自包含备份；技能内容一律在权威源里编辑。
 
 命令：
-  link     建立或修复软链（旧实体目录移到备份区，不删除）
-  verify   校验软链、权威源与 SKILL.md 是否有效，并检查项目级同名副本
+  link     建立或修复入口（旧实体目录移到备份区，不删除）
+  verify   校验入口、权威源与 SKILL.md 是否有效，并检查项目级同名副本
   backup   把权威源导出成自包含备份
   restore  从远端重新克隆缺失的权威源，再重建软链
 
@@ -24,19 +25,38 @@ import shutil
 import subprocess
 import sys
 
+IS_WINDOWS = os.name == "nt"
+
 SKILLS = {
     "generate-9th-grade-physics-lesson-plan": {
-        "repo": "/root/skill-repos/g9-physics",
+        "repo": "D:/dsh-workspace/skill-repos/g9-physics",
         "remote": "https://github.com/PGYMT/dsh-grade9-physics-lesson-plan-skill.git",
     },
     "auto-organize-work-files": {
-        "repo": "/root/skill-repos/auto-organize",
+        "repo": "D:/dsh-workspace/skill-repos/auto-organize",
         "remote": "https://github.com/PGYMT/dsh-auto-organize-work-files-skill.git",
     },
 }
 DEFAULT_SKILLS_HOME = os.path.expanduser("~/.dsh/skills")
-DEFAULT_BACKUP_DIR = "/root/skill-backups"
-DEFAULT_SHADOW_ROOT = "/root/dsh-workspace"
+DEFAULT_BACKUP_DIR = "D:/dsh-workspace/skill-backups"
+DEFAULT_SHADOW_ROOT = "D:/dsh-workspace"
+
+
+def is_link_like(path):
+    """软链接或 Windows 目录联接都算“入口”。"""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    return bool(isjunction and isjunction(path))
+
+
+def make_link(repo, link):
+    """Windows 建目录联接（无需管理员），其他平台建软链。"""
+    if IS_WINDOWS:
+        import _winapi
+        _winapi.CreateJunction(repo, link)
+    else:
+        os.symlink(repo, link)
 
 
 def eprint(*a):
@@ -82,26 +102,26 @@ def shadow_problems(name, spec, shadow_root):
             cand = os.path.join(root, sub, name)
             if not os.path.lexists(cand):
                 continue
-            if os.path.islink(cand):
+            if is_link_like(cand):
                 if os.path.realpath(cand) != os.path.realpath(spec["repo"]):
-                    found.append((cand, f"软链指向别处 {os.path.realpath(cand)}"))
+                    found.append((cand, f"入口指向别处 {os.path.realpath(cand)}"))
             else:
                 found.append((cand, "实体副本会抢在用户级软链之前生效"))
     return found
 
 
 def link_one(name, spec, skills_home, backup_dir):
-    """为一个技能建立或修复软链；返回问题条数。"""
+    """为一个技能建立或修复入口；返回问题条数。"""
     repo = spec["repo"]
     link = os.path.join(skills_home, name)
     if not os.path.isdir(repo):
         print(f"[跳过] {name}：权威源不存在 {repo}")
         return 1
-    if os.path.islink(link):
+    if is_link_like(link):
         if os.path.realpath(link) == os.path.realpath(repo):
             print(f"[已就位] {name} -> {repo}")
             return 0
-        eprint(f"[冲突] {name}：软链指向别处 {os.path.realpath(link)}；未改动，请人工确认")
+        eprint(f"[冲突] {name}：入口指向别处 {os.path.realpath(link)}；未改动，请人工确认")
         return 1
     os.makedirs(skills_home, exist_ok=True)
     if os.path.exists(link):
@@ -109,8 +129,13 @@ def link_one(name, spec, skills_home, backup_dir):
         os.makedirs(backup_dir, exist_ok=True)
         shutil.move(link, parked)
         print(f"[移开旧目录] {name} -> {parked}")
-    os.symlink(repo, link)
-    print(f"[已建软链] {link} -> {repo}")
+    try:
+        make_link(repo, link)
+    except OSError as ex:
+        eprint(f"[失败] {name}：建立入口失败（{ex}）")
+        return 1
+    kind = "目录联接" if IS_WINDOWS else "软链"
+    print(f"[已建{kind}] {link} -> {repo}")
     return 0
 
 
@@ -123,8 +148,8 @@ def verify(skills, skills_home, shadow_root=""):
             for path, why in shadow_problems(name, spec, shadow_root):
                 eprint(f"[FAIL] {name}：项目级副本 {path}（{why}）")
                 problems += 1
-        if not os.path.islink(link):
-            eprint(f"[FAIL] {name}：运行入口不是软链（{link}）")
+        if not is_link_like(link):
+            eprint(f"[FAIL] {name}：运行入口不是软链或目录联接（{link}）")
             problems += 1
             continue
         real = os.path.realpath(link)
@@ -133,7 +158,7 @@ def verify(skills, skills_home, shadow_root=""):
             problems += 1
             continue
         if not os.path.isfile(os.path.join(link, "SKILL.md")):
-            eprint(f"[FAIL] {name}：软链有效但读不到 SKILL.md")
+            eprint(f"[FAIL] {name}：入口有效但读不到 SKILL.md")
             problems += 1
             continue
         print(f"[OK] {name} -> {repo}（{skill_version(repo)}）")

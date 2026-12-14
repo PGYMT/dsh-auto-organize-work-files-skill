@@ -1,6 +1,6 @@
 ---
 name: auto-organize-work-files
-description: Use when writing, moving, renaming or deleting any file inside an enabled document workspace (currently only 工作文件), and after any change in that workspace. Ask the target path before writing and verify after writing; run the rule lint after changing rules or another skill's output file names; keep the shared checklist in sync with its backup. Never operates on code repositories, $DSH_HOME, or unregistered workspaces.
+description: Use when writing, moving, renaming or deleting any file inside an enabled document workspace (currently only DSH工作台), and after any change in that workspace. Ask the target path before writing and verify after writing; run the rule lint after changing rules or another skill's output file names; keep the shared checklist in sync with its backup. Never operates on code repositories, $DSH_HOME, or unregistered workspaces.
 ---
 
 # 工作文件自动整理（v4.2 · 流程版）
@@ -9,7 +9,7 @@ description: Use when writing, moving, renaming or deleting any file inside an e
 
 - 本技能支持多工作区：每个工作区自带 .organize/rules.toml 与 AGENTS.md，互不影响。
 - 哪些工作区启用，由 ~/.dsh/storages/auto-organize/registry.toml 决定（kind = documents 且 enabled = true）。
-- 当前只启用「工作文件」一个工作区；其他工作区、代码仓库（含 .git）、DSH 运行数据（$DSH_HOME）一律不操作，先拒绝并说明。
+- 当前只启用「DSH工作台」一个工作区；其他工作区、代码仓库（含 .git）、DSH 运行数据（$DSH_HOME）一律不操作，先拒绝并说明。
 - 所有命令必须带 --workspace，且该路径必须在注册表内；报告必须写明工作区路径。
 
 ## 去向铁律（plan 的判断顺序）
@@ -31,37 +31,39 @@ plan 与 check 走同一套判断，不存在“一边说合法、一边说要�
 
 ## 命令
 
+Windows 用 `python`；Linux/WSL 用 `python3`。以下按 Windows 写。
+
 问路（可选带显式声明）；更新已有文件时加 --update：
 
-    python3 ~/.dsh/skills/auto-organize-work-files/scripts/organize.py plan --name "<文件名>" --dest "<目标目录>" --workspace "<工作区>"
+    python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py plan --name "<文件名>" --dest "<目标目录>" --workspace "<工作区>"
 
-    python3 ~/.dsh/skills/auto-organize-work-files/scripts/organize.py plan --name "<文件名>" --dest "<目标目录>" --update --workspace "<工作区>"
+    python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py plan --name "<文件名>" --dest "<目标目录>" --update --workspace "<工作区>"
 
 核对：
 
-    python3 ~/.dsh/skills/auto-organize-work-files/scripts/organize.py check --workspace "<工作区>"
+    python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py check --workspace "<工作区>"
 
 规则体检（样本语料，查误判/争抢/拿不准）：
 
-    python3 ~/.dsh/skills/auto-organize-work-files/scripts/organize.py lint --workspace "<工作区>"
+    python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py lint --workspace "<工作区>"
 
 演习搬运：
 
-    python3 ~/.dsh/skills/auto-organize-work-files/scripts/organize.py apply --dry-run --workspace "<工作区>"
+    python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py apply --dry-run --workspace "<工作区>"
 
 按报告搬运（需人工确认后）：
 
-    python3 ~/.dsh/skills/auto-organize-work-files/scripts/organize.py apply --from-report "<报告.json>" --workspace "<工作区>"
+    python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py apply --from-report "<报告.json>" --workspace "<工作区>"
 
 撤回：
 
-    python3 ~/.dsh/skills/auto-organize-work-files/scripts/organize.py undo --workspace "<工作区>"
+    python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py undo --workspace "<工作区>"
 
 自检与准入：
 
-    python3 ~/.dsh/skills/auto-organize-work-files/scripts/organize.py selftest --workspace "<工作区>"
+    python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py selftest --workspace "<工作区>"
 
-    python3 ~/.dsh/skills/auto-organize-work-files/scripts/organize.py validate --workspace "<工作区>"
+    python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py validate --workspace "<工作区>"
 
 样本语料在 <工作区>/.organize/samples.toml；规则新增或产出文件名变化时同步补一条。
 
@@ -76,11 +78,11 @@ plan 与 check 走同一套判断，不存在“一边说合法、一边说要�
 
 ## 技能文件与运行位置
 
-- 权威源：独立仓库的本地克隆 /root/skill-repos/auto-organize。
-- 运行入口：~/.dsh/skills/auto-organize-work-files，是指向权威源的软链接。
+- 权威源：独立仓库的本地克隆 D:/dsh-workspace/skill-repos/auto-organize。
+- 运行入口：~/.dsh/skills/auto-organize-work-files，Windows 下是指向权威源的目录联接（Linux/WSL 为软链）。
 - 只改权威源；运行入口由 scripts/skill_link.py 维护，不直接编辑。
-- 自包含备份：scripts/skill_link.py backup 导出到 /root/skill-backups/。
-- verify 除了查软链，还会检查项目级不得有同名实体副本（会抢在软链之前生效）。
+- 自包含备份：scripts/skill_link.py backup 导出到 D:/dsh-workspace/skill-backups/。
+- verify 除了查入口（目录联接或软链），还会检查项目级不得有同名实体副本（会抢在软链之前生效）。
 
 ## 禁止
 

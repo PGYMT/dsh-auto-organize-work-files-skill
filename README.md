@@ -1,6 +1,6 @@
 # dsh-auto-organize-work-files-skill
 
-`工作文件` 工作区的自动整理 Skill（v4.2，2026-10-11）。
+`DSH工作台` 工作区的自动整理 Skill（v4.2，2026-10-11）。
 
 规则不写死在脚本里，由工作区自己的 `.organize/rules.toml` 决定；脚本默认**只核对、不搬运**；归档/免打扰靠标记文件；拿不准的进收件箱。
 
@@ -32,52 +32,52 @@
 
 问路（可选带显式声明）；更新已有文件时加 --update：
 
-    python3 scripts/organize.py plan --name "<文件名>" --dest "<目标目录>" --workspace "<工作区>"
+    python scripts/organize.py plan --name "<文件名>" --dest "<目标目录>" --workspace "<工作区>"
 
-    python3 scripts/organize.py plan --name "<文件名>" --dest "<目标目录>" --update --workspace "<工作区>"
+    python scripts/organize.py plan --name "<文件名>" --dest "<目标目录>" --update --workspace "<工作区>"
 
 核对：
 
-    python3 scripts/organize.py check --workspace "<工作区>"
+    python scripts/organize.py check --workspace "<工作区>"
 
 规则体检（样本语料，查误判/争抢/拿不准）：
 
-    python3 scripts/organize.py lint --workspace "<工作区>"
+    python scripts/organize.py lint --workspace "<工作区>"
 
 演习搬运：
 
-    python3 scripts/organize.py apply --dry-run --workspace "<工作区>"
+    python scripts/organize.py apply --dry-run --workspace "<工作区>"
 
 按报告搬运（人工确认后）：
 
-    python3 scripts/organize.py apply --from-report "<报告.json>" --workspace "<工作区>"
+    python scripts/organize.py apply --from-report "<报告.json>" --workspace "<工作区>"
 
 撤回：
 
-    python3 scripts/organize.py undo --workspace "<工作区>"
+    python scripts/organize.py undo --workspace "<工作区>"
 
 自检 / 准入 / DSH 官方名对照：
 
-    python3 scripts/organize.py selftest --workspace "<工作区>"
+    python scripts/organize.py selftest --workspace "<工作区>"
 
-    python3 scripts/organize.py validate --workspace "<工作区>"
+    python scripts/organize.py validate --workspace "<工作区>"
 
-    python3 scripts/organize.py dsh-official --workspace "<工作区>"
+    python scripts/organize.py dsh-official --workspace "<工作区>"
 
 ## 联动判断清单（与教案技能共用）
 
 - 权威源：`references/联动判断清单.md`（本仓库）。
 - 本地备份：教案技能的 `references/联动判断清单.local.md`，由 `scripts/sync_checklist.py` 生成，禁止手改。
-- 比对：`python3 scripts/sync_checklist.py --apply`。全同或只差条目会整合；同编号正文不同＝冲突，停下报人；权威源读不到＝用本地备份。
+- 比对：`python scripts/sync_checklist.py --apply`。全同或只差条目会整合；同编号正文不同＝冲突，停下报人；权威源读不到＝用本地备份。
 - 退出码：0 ＝ 一致或已整合；1 ＝ 有冲突；2 ＝ 用法或备份读不到；3 ＝ 权威源读不到、已用本地备份（不算失败）。
 - 同编号正文不同＝冲突，默认停下；确认是权威源的正常更新后，加 `--accept-authority` 重跑即可采用。
 
 ## 权威源与运行入口
 
-- 权威源：`/root/skill-repos/auto-organize`（本仓库的本地克隆），技能内容只在这里改。
-- 运行入口：`~/.dsh/skills/auto-organize-work-files`，是指向权威源的软链接。
-- 维护：`python3 scripts/skill_link.py link|verify|backup|restore`（`--only <技能名>` 可只处理一个）。
-- verify 会检查项目级不得有同名实体副本（`--shadow-root` 默认 /root/dsh-workspace）；实体副本会抢在用户级软链之前生效。
+- 权威源：`D:/dsh-workspace/skill-repos/auto-organize`（本仓库的本地克隆），技能内容只在这里改。
+- 运行入口：`~/.dsh/skills/auto-organize-work-files`，Windows 下是指向权威源的目录联接（Linux/WSL 为软链）。
+- 维护：`python scripts/skill_link.py link|verify|backup|restore`（`--only <技能名>` 可只处理一个）。
+- verify 会检查项目级不得有同名实体副本（`--shadow-root` 默认 D:/dsh-workspace）；实体副本会抢在用户级软链之前生效。
 
 ## 目录结构
 
@@ -90,7 +90,7 @@
 │   ├── organize.py           # 引擎（v4.2）
 │   ├── rules.example.toml    # 新工作区规则模板
 │   ├── sync_checklist.py     # 联动清单比对与整合
-│   └── skill_link.py         # 软链维护与自包含备份
+│   └── skill_link.py         # 入口维护与自包含备份
 └── README.md                 # 本说明
 ```
 
