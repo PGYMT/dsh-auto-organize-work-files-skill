@@ -2,8 +2,9 @@
 # -*- coding: utf-8 -*-
 """联动判断清单的比对与整合。
 
-权威源按优先级取：--url 的 GitHub 原始链接 → --authority 本地权威文件。
-两者都读不到时打印“连不上”，直接用本地备份干活。
+默认读本地 --authority 权威文件，不联网；只有显式给 --url（可省略地址，用 GitHub
+默认地址）才联网，远端读不到再回退本地。本地也读不到时打印“连不上”，直接用本地备份干活。
+不带 --apply 只预览，不写回；带 --apply 才写回本地备份。
 
 退出码：0 一致或已整合；1 有冲突（停下报人）；3 权威源读不到（用了备份）。
 同编号正文不同＝冲突，默认停下；确认是权威源的正常更新后，用 --accept-authority 采用权威源。
@@ -92,8 +93,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="联动判断清单比对")
     ap.add_argument("--authority", default=DEFAULT_AUTHORITY)
     ap.add_argument("--backup", default=DEFAULT_BACKUP)
-    ap.add_argument("--url", default=DEFAULT_URL)
-    ap.add_argument("--no-url", action="store_true", help="不联网，只读本地权威源")
+    ap.add_argument("--url", nargs="?", const=DEFAULT_URL, default="",
+                    help="显式联网读远端清单；可省略地址（用 GitHub 默认地址）；默认不联网")
+    ap.add_argument("--no-url", action="store_true",
+                    help="兼容旧命令：不联网，只读本地权威源（现为默认）")
     ap.add_argument("--apply", action="store_true", help="把结果写回本地备份")
     ap.add_argument("--accept-authority", action="store_true",
                     help="同编号正文不同时，按权威源覆盖备份（人工确认后使用）")
@@ -107,7 +110,7 @@ def main(argv=None):
     records = previous_records(backup_text)
 
     authority_text, source = None, ""
-    if not args.no_url:
+    if args.url and not args.no_url:
         authority_text = fetch_url(args.url)
         source = args.url
     if authority_text is None:

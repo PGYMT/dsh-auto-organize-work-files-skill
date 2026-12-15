@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""工作文件自动整理引擎 v5.0。
+"""工作文件自动整理引擎 v5.2。
 
 v5 相对 v4.2：结构规格读表（[[structure]]）、structure_eval 三态、structurally_ok 退成薄壳、
 [owned] 前缀匹配、plan 多打印「规格」一行、lint 支持 state="stay" 结构样例并做交叉检查。
 没有 [structure] 段时完全走 v4.2 老逻辑，旧区行为不变。
+v5.2：文档补齐 v5 语义；sync_checklist.py 默认只读本地权威源（本文件整理逻辑不变）。
 
 只读命令：plan / check / lint / selftest / validate / dsh-official
 会改磁盘：apply / undo / archive（都必须显式调用）
@@ -782,7 +783,7 @@ def main(argv=None):
             argv = ["check"] + [a for a in argv if a != "--check"]
         elif "--apply" in argv:
             argv = ["apply"] + [a for a in argv if a != "--apply"]
-    parser = argparse.ArgumentParser(description="工作文件自动整理引擎 v5.0")
+    parser = argparse.ArgumentParser(description="工作文件自动整理引擎 v5.2")
     common = argparse.ArgumentParser(add_help=False)
     add_common(common)
     sub = parser.add_subparsers(dest="cmd")
