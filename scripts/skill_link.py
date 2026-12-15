@@ -173,9 +173,12 @@ def backup(skills, backup_dir):
             eprint(f"[FAIL] {name}：权威源不存在 {repo}")
             problems += 1
             continue
-        dest = os.path.join(backup_dir, f"{name}-{skill_version(repo)}-{dt.date.today().isoformat()}")
-        if os.path.exists(dest):
-            shutil.rmtree(dest)
+        base_dest = os.path.join(backup_dir, f"{name}-{skill_version(repo)}-{dt.date.today().isoformat()}")
+        dest = base_dest
+        n = 1
+        while os.path.exists(dest):
+            dest = f"{base_dest}-{dt.datetime.now().strftime('%H%M%S')}-{n}"
+            n += 1
         shutil.copytree(repo, dest, ignore=shutil.ignore_patterns(".git", "__pycache__"))
         print(f"[已备份] {dest}")
     return problems

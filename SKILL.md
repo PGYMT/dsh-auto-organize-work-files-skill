@@ -1,10 +1,10 @@
 ---
 name: auto-organize-work-files
-version: 5.2
+version: 5.3
 description: Use when writing, moving, renaming or deleting any file inside an enabled document workspace (currently only DSH工作台), and after any change in that workspace. Ask the target path before writing and verify after writing; run the rule lint after changing rules or another skill's output file names; keep the shared checklist in sync with its backup. Never operates on code repositories, $DSH_HOME, or unregistered workspaces.
 ---
 
-# 工作文件自动整理（v5.2 · 流程版）
+# 工作文件自动整理（v5.3 · 流程版）
 
 ## 适用范围
 
@@ -22,11 +22,15 @@ description: Use when writing, moving, renaming or deleting any file inside an e
 
 plan 与 check 走同一套判断，不存在“一边说合法、一边说要搬走”。
 
+- v5.3 章节规则：`{chapter}` 先认文件名里的节号（19.1 → 第十九章），再认完整章节目录名，最后才认关键词；关键词并列也算判不准。判不出章节就进收件箱、把握度 low，不再拼空章节。
+- 规则可写 `requires_dest = true`（当前 R-试卷）：目的地必须用 `--dest` 指定（学年学期/考试从文件名判不出），没给就进收件箱。
+- `--dest` 和规则目标都会规范化后检查必须落在工作区内；盘符路径（D:/…）、UNC、`..`、隐藏目录一律拒绝。
+
 ## 结构规格（[[structure]]）
 
 - 管什么：`[[structure]]` 表（在 `.organize/rules.toml`）只回答“这个文件待在当前位置合不合规”，不负责送去哪；去向仍按上面的去向铁律。当前 `DSH工作台` 的 `rules.toml` 已有多条，照它维护。
-- 写什么：`path` 是目录模式，按 `/` 分段；`{名称}` 只代替一层非空目录名。`files` 是“扩展名→允许所在子目录”，空串表示就在这一层；`dirs` 里的子目录整棵放行，内部不再逐文件检查。
-- 三态：合规（ok）、覆盖但不合格式（bad）、未被任何结构条目覆盖（miss）。`plan` 的“规格”行按算出来的目标落点判；`lint` 用 `state="stay"` 的样本检查合规位置，并检查占位符重名、结构重复、规则目标没被结构覆盖。
+- 写什么：`path` 是目录模式，按 `/` 分段；`{名称}` 只代替一层非空目录名，其中 `{chapter}` 只认 `[chapters]` 的目录名。`files` 是“扩展名→允许所在子目录”，空串表示就在这一层；`dirs` 里的子目录整棵放行，支持 fnmatch 通配（如 `*解包`），内部不再逐文件检查。
+- 三态：合规（ok）、覆盖但不合格式（bad）、未被任何结构条目覆盖（miss）。`plan` 的“规格”行按算出来的目标落点判：落点在有主之树里显示“有主之树（不设结构约束）”；不合规/未覆盖时 `plan` 退出码为 1，先修规则或改用 `--dest`，别照写。`lint` 用 `state="stay"` 的样本检查合规位置，并检查占位符重名、结构重复、规则目标没被结构覆盖（用一条样本文件真的过 `structure_eval`）。
 - 放错的文件不会被结构规则悄悄搬走；先改 `rules.toml`，补齐 `samples.toml` 样本，再跑 `lint → selftest → check`。
 
 ## 五个动作
@@ -51,7 +55,7 @@ Windows 用 `python`；Linux/WSL 用 `python3`。以下按 Windows 写。
 
     python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py check --workspace "<工作区>"
 
-check 默认在 `<工作区>/.organize/reports/` 写一份 `.json` + `.md` 报告（保留最近 30 次）；加 `--no-report` 不写。
+check 默认在 `<工作区>/.organize/reports/` 写一份 `.json` + `.md` 报告（保留最近 30 次）；加 `--no-report` 不写。报告分：待移动 / 冲突 / 拿不准 / 结构不合规 / 已在位；`已在位` 含“有主之树 + 结构合规 + 就地”。
 
 规则体检（样本语料，查误判/争抢/拿不准）：
 
@@ -65,9 +69,13 @@ check 默认在 `<工作区>/.organize/reports/` 写一份 `.json` + `.md` 报�
 
     python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py apply --from-report "<报告.json>" --workspace "<工作区>"
 
-撤回：
+撤回（默认最近一批；也可按批次号撤任意一批）：
 
     python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py undo --workspace "<工作区>"
+
+    python ~/.dsh/skills/auto-organize-work-files/scripts/organize.py undo --batch "<批次号>" --workspace "<工作区>"
+
+apply 每搬一个文件就写一次 `.organize/journal/batches/<批次号>.json` 和 `last.json`，中途失败也能 `undo --batch`。
 
 归档一个目录（写 `.archived` 标记，不删文件）：
 
@@ -102,7 +110,7 @@ check 默认在 `<工作区>/.organize/reports/` 写一份 `.json` + `.md` 报�
 
 ## 禁止
 
-- 不删除任何文件；整理脚本自身不覆盖、不搬运同名文件（冲突只报告）。生产方用 --update 声明更新时，覆盖由生产方自己完成。
+- 不删除任何文件（`--prune-empty` 只删本次搬空的空目录）；整理脚本自身不覆盖、不搬运同名文件（冲突只报告）。生产方用 --update 声明更新时，覆盖由生产方自己完成。
 - 不整理未登记的工作区、代码仓库、$DSH_HOME。
 - 不绕过准入检查。
 
@@ -110,6 +118,7 @@ check 默认在 `<工作区>/.organize/reports/` 写一份 `.json` + `.md` 报�
 
 | 版本 | 日期 | 改动摘要 |
 |---|---|---|
+| v5.3 | 2026-12-15 | 章节判定改「节号 → 章节目录名 → 关键词唯一命中」，判不准进收件箱不硬猜；`{chapter}` 只认 `[chapters]` 目录名、`dirs` 支持通配；`--dest` 加工作区包含检查；规则新增 `requires_dest`（R-试卷）；`check` 分出「结构不合规」并修正「已在位」计数；lint 覆盖检查用真实落点；`apply` 每步落盘、`undo --batch`；补 `tests/` |
 | v5.2 | 2026-12-15 | 文档补齐 v5 引擎：写清 `[[structure]]` 结构规格、三态与 lint 样例、`[owned]` 前缀匹配；README 的兜底目录改看 `general.inbox`；命令表补 `archive`、`dsh-official`、`check --no-report`；`sync_checklist.py` 默认只读本地权威源（`--url` 才联网），文档写明 `--apply` 才写回 |
 | v5.1 | 2026-11-11 | `plan` 的「规格」行改看目标落点（引擎提交，文档同步并入本版） |
 | v5.0 | 2026-11-11 | 新增结构规格读表 `[[structure]]`、三态判断、`[owned]` 前缀匹配、lint 的 `state="stay"` 结构样例与交叉检查（引擎提交，文档同步并入本版） |

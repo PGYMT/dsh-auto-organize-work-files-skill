@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""工作文件自动整理引擎 v5.2。
+"""工作文件自动整理引擎 v5.3。
 
 v5 相对 v4.2：结构规格读表（[[structure]]）、structure_eval 三态、structurally_ok 退成薄壳、
 [owned] 前缀匹配、plan 多打印「规格」一行、lint 支持 state="stay" 结构样例并做交叉检查。
 没有 [structure] 段时完全走 v4.2 老逻辑，旧区行为不变。
 v5.2：文档补齐 v5 语义；sync_checklist.py 默认只读本地权威源（本文件整理逻辑不变）。
+v5.3：章节判定先认节号、判不准送收件箱不硬猜；{chapter} 只认 [chapters] 目录名，dirs 支持通配；
+--dest 做工作区包含检查；规则可用 requires_dest；check 分出「结构不合规」；apply 每步落盘，undo --batch。
 
-只读命令：plan / check / lint / selftest / validate / dsh-official
+只读命令：plan / lint / selftest / validate / dsh-official；check 默认写报告（--no-report 才是只读）
 会改磁盘：apply / undo / archive（都必须显式调用）
 """
 
@@ -42,6 +44,23 @@ OWNED_TOP_NAMES = ("00-模板与规范", "99-待处理", "08-网络资源")
 OFFICIAL_DSH_NAMES = ["AGENTS.md", "CLAUDE.md", "AGENTS.local.md", "CLAUDE.local.md",
                       ".git", ".dsh", ".dsh-module-fallback", "node_modules",
                       "__pycache__", "vendor"]
+
+
+def _norm_path(path):
+    """比对路径用：绝对、规范大小写、解开链接。"""
+    return os.path.normcase(os.path.realpath(os.path.abspath(str(path))))
+
+
+def _inside_workspace(workspace, rel):
+    """把 rel 接在工作区下再规范化，判断是否仍在工作区内（挡住盘符、.. 与链接逃逸）。"""
+    if not workspace:
+        return True
+    base = _norm_path(workspace)
+    target = _norm_path(os.path.join(base, str(rel).replace("/", os.sep)))
+    try:
+        return os.path.commonpath([base, target]) == base
+    except ValueError:
+        return False
 
 
 def eprint(*a):
@@ -82,8 +101,9 @@ def admit(entries, workspace):
         eprint(f"错误：工作区不存在：{path}")
         sys.exit(2)
     entry = None
+    want = _norm_path(path)
     for e in entries:
-        if os.path.abspath(str(e.get("path", ""))) == path:
+        if _norm_path(str(e.get("path", ""))) == want:
             entry = e
             break
     if entry is None:
@@ -93,8 +113,9 @@ def admit(entries, workspace):
     if kind != "documents" or not entry.get("enabled", False):
         eprint(f"错误：该工作区 kind={kind or '未设置'} enabled={entry.get('enabled')}，不允许整理")
         sys.exit(2)
-    home = os.path.abspath(os.path.expanduser(os.environ.get("DSH_HOME") or "~/.dsh"))
-    if path == home or path.startswith(home + os.sep):
+    home = _norm_path(os.path.expanduser(os.environ.get("DSH_HOME") or "~/.dsh"))
+    here = _norm_path(path)
+    if here == home or here.startswith(home + os.sep):
         eprint(f"错误：不允许整理 $DSH_HOME 下的目录：{path}")
         sys.exit(2)
     if os.path.exists(os.path.join(path, ".git")) and not entry.get("allow_git", False):
@@ -147,6 +168,7 @@ def load_structure(config):
     path 按 / 切段，{占位} 只吃一层非空目录名；files 是「扩展名 -> 允许所在子目录」
     （空串表示就在这一层）；dirs 是放行子树（内部不再逐文件检查）。
     """
+    chapter_names = {str(k) for k in (config.get("chapters") or {})}
     specs = []
     for idx, raw in enumerate(config.get("structure") or []):
         if not isinstance(raw, dict):
@@ -162,13 +184,19 @@ def load_structure(config):
             files[key] = str(v or "").strip("/")
         dirs = [str(d).strip("/") for d in (raw.get("dirs") or []) if str(d).strip("/")]
         specs.append({"path": path, "segs": path.split("/"), "files": files,
-                      "dirs": dirs, "index": idx})
+                      "dirs": dirs, "index": idx,
+                      "chapter_names": chapter_names or None})
     return specs
 
 
-def _seg_match(pattern, actual):
+def _seg_match(pattern, actual, sp=None):
     if pattern.startswith("{") and pattern.endswith("}"):
-        return bool(actual)
+        if not actual:
+            return False
+        if (pattern == "{chapter}" and sp is not None
+                and sp.get("chapter_names") is not None):
+            return actual in sp["chapter_names"]
+        return True
     return pattern == actual
 
 
@@ -186,10 +214,10 @@ def structure_eval(rel, specs):
         segs = sp["segs"]
         if len(holder) < len(segs):
             continue
-        if not all(_seg_match(p, a) for p, a in zip(segs, holder)):
+        if not all(_seg_match(p, a, sp) for p, a in zip(segs, holder)):
             continue
         rest = holder[len(segs):]
-        if rest and rest[0] in sp["dirs"]:
+        if rest and any(fnmatch.fnmatch(rest[0], d) for d in sp["dirs"]):
             return ("ok", "在放行子树 %s/ 内（%s）" % (rest[0], sp["path"]))
         allowed = sp["files"].get(ext)
         here = "/".join(rest)
@@ -267,16 +295,42 @@ def structurally_ok(rel, specs=None):
 
 
 def chapter_of(name, chapters, rel=""):
-    best, best_score = None, -1
+    """按「节号 → 完整章节目录名 → 关键词唯一命中」判章；判不准就返回 None。
+
+    不再按“谁命中的关键词更长”硬猜：两个及以上章节并列最长就交给收件箱，
+    免得把 19.1 家庭电路分到第十五章；也不再把 {chapter} 替换成空串。
+    """
+    chapters = chapters or {}
+    # 1) 文件名里的节号（18.1 这种）；只在 [chapters] 登记过的节号里找
+    sec_map = {}
     for ch, keys in chapters.items():
-        for k in list(keys) + [ch]:
-            if not k:
+        for k in list(keys or []) + [ch]:
+            s = str(k)
+            if re.fullmatch(r"\d+\.\d+", s):
+                sec_map.setdefault(s, ch)
+    for m in re.finditer(r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?!\d)", str(name)):
+        hit = sec_map.get(m.group(0))
+        if hit:
+            return hit
+    # 2) 文件名或路径里出现完整的章节目录名
+    for ch in chapters:
+        if ch and (ch in name or (rel and f"/{ch}/" in f"/{rel}/")):
+            return ch
+    # 3) 关键词：只认最长的那一档，而且只能有一个章节命中
+    best = {}
+    for ch, keys in chapters.items():
+        for k in list(keys or []) + [ch]:
+            k = str(k or "")
+            if not k or re.fullmatch(r"\d+\.\d+", k):
                 continue
             if k in name or (rel and f"/{k}/" in f"/{rel}/"):
-                score = len(k) + (100 if ("章" in k or re.fullmatch(r"\d+\.\d+", k)) else 0)
-                if score > best_score:
-                    best, best_score = ch, score
-    return best
+                if len(k) > best.get(ch, 0):
+                    best[ch] = len(k)
+    if not best:
+        return None
+    top = max(best.values())
+    winners = [ch for ch, n in best.items() if n == top]
+    return winners[0] if len(winners) == 1 else None
 
 
 def rule_matches(rule, name, ext, rel):
@@ -310,12 +364,27 @@ def classify(name, rel, config):
         target = action.get("target")
         if not target:
             continue
-        target = str(target).replace("{chapter}", chapter_of(name, chapters, rel) or "")
+        rid = rule.get("id", "?")
+        target = str(target)
+        if "{chapter}" in target:
+            chapter = chapter_of(name, chapters, rel)
+            if not chapter:
+                return {"target": None, "rule": rid,
+                        "reason": f"命中规则 {rid}，但判不出章节；请用 --dest 指定目标，或补 [chapters]",
+                        "confidence": "low", "severity": rule.get("severity", "warn"),
+                        "undetermined": True}
+            target = target.replace("{chapter}", chapter)
         if ext == ".md" and action.get("md_to"):
             target = target.rstrip("/") + "/" + str(action["md_to"]).strip("/")
         target = target.strip("/")
+        if rule.get("requires_dest"):
+            return {"target": None, "rule": rid,
+                    "reason": (f"命中规则 {rid}：必须用 --dest 指定具体位置"
+                               "（如 教学/试卷与命题/<学年学期>/<考试>/）"),
+                    "confidence": "low", "severity": rule.get("severity", "warn"),
+                    "requires_dest": True}
         full = f"{target}/{name}" if target else name
-        return {"target": full, "rule": rule.get("id", "?"), "reason": "命中规则",
+        return {"target": full, "rule": rid, "reason": "命中规则",
                 "confidence": "high", "severity": rule.get("severity", "warn")}
     return None
 
@@ -341,16 +410,20 @@ def validate_dest(dest, name, workspace, update=False, exists=os.path.exists):
 
     update=True 表示声明的是更新已有文件，此时目标已存在同名文件仍算合法。
     """
-    raw = str(dest)
+    raw = str(dest).strip()
     d = raw.replace(os.sep, "/").strip().strip("/")
     if not d:
         return "声明为空"
-    if raw.startswith("/"):
-        return "声明不能用绝对路径"
+    if raw.startswith("/") or raw.startswith("\\") or re.match(r"^[A-Za-z]:", d):
+        return "声明不能用绝对路径（也不能用盘符）"
+    if ":" in d:
+        return "声明里不能有冒号"
     if any(part in ("", ".", "..") for part in d.split("/")):
         return "声明里不能有 . 或 .."
-    if d.split("/")[0].startswith("."):
+    if any(part.startswith(".") for part in d.split("/")):
         return "声明不能指向隐藏目录"
+    if workspace and not _inside_workspace(workspace, os.path.join(d, name)):
+        return "目标不在工作区内"
     if not update and workspace and exists(os.path.join(workspace, d, name)):
         return f"目标已存在同名文件：{d}/{name}（如要更新请加 --update）"
     return None
@@ -363,6 +436,10 @@ def resolve(name, rel, dest, config, workspace="", update=False, exists=os.path.
     inbox = str(general.get("inbox", "99-待处理/收件箱")).strip("/")
     if specs is None:
         specs = load_structure(config)
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        return {"action": "inbox", "target": rel, "rule": "非法文件名",
+                "reason": "文件名不能为空、不能包含路径分隔符，也不能是 . 或 ..",
+                "confidence": "low", "severity": "error", "dest_error": "文件名不合法"}
     if dest:
         reason = validate_dest(dest, name, workspace, update, exists)
         if reason is None:
@@ -374,7 +451,6 @@ def resolve(name, rel, dest, config, workspace="", update=False, exists=os.path.
         fallback["dest_error"] = reason
         fallback["reason"] = f"声明不合法（{reason}），退回规则判断"
         return fallback
-    top = rel.split("/")[0] if rel else ""
     hit = owned_hit(rel, config)
     if hit is not None:
         return {"action": "stay", "target": rel, "rule": "有主之树",
@@ -390,6 +466,16 @@ def resolve(name, rel, dest, config, workspace="", update=False, exists=os.path.
                 "reason": "已在规范目录结构里", "confidence": "high", "severity": "warn"}
     info = classify(name, rel, config)
     if info is not None:
+        if info.get("requires_dest") or info.get("undetermined"):
+            return {"action": "inbox", "target": f"{inbox}/{name}",
+                    "rule": info.get("rule", "?"), "reason": info.get("reason", ""),
+                    "confidence": "low", "severity": info.get("severity", "warn")}
+        full = info["target"]
+        if workspace and not _inside_workspace(workspace, full):
+            return {"action": "inbox", "target": f"{inbox}/{name}",
+                    "rule": info.get("rule", "?"),
+                    "reason": f"规则目标越出工作区，已拒绝：{full}",
+                    "confidence": "low", "severity": "error"}
         return {"action": "move", **info}
     return {"action": "inbox", "target": f"{inbox}/{name}", "rule": "无",
             "reason": "没有命中的规则，建议进收件箱", "confidence": "low",
@@ -402,15 +488,29 @@ def scan(workspace, config):
     inbox = str(general.get("inbox", "99-待处理/收件箱")).strip("/")
     specs = load_structure(config)
     planned, unknown, in_place = [], [], []
+    unknown_details, structure_bad = [], []
+    owned_n = struct_ok_n = 0
     for full, rel in walk_files(workspace, extra):
         decision = resolve(os.path.basename(rel), rel, None, config, workspace, specs=specs)
         if decision["action"] == "stay":
+            if decision["rule"] == "有主之树":
+                owned_n += 1
+            else:
+                struct_ok_n += 1
+            continue
+        state, why = structure_eval(rel, specs) if specs else ("ok", "")
+        if decision["action"] == "inbox":
+            if state == "bad":
+                structure_bad.append({"source": rel, "reason": why})
+            else:
+                unknown.append(rel)
+                unknown_details.append({"source": rel, "reason": decision.get("reason", "")})
             continue
         if decision["target"].strip("/") == rel.strip("/"):
-            in_place.append(rel)
-            continue
-        if decision["action"] == "inbox":
-            unknown.append(rel)
+            if state == "bad":
+                structure_bad.append({"source": rel, "reason": why})
+            else:
+                in_place.append(rel)
             continue
         st = os.stat(full)
         planned.append({"source": rel, "target": decision["target"].strip("/"),
@@ -431,16 +531,31 @@ def scan(workspace, config):
         else:
             moves.append(it)
     return {"workspace": workspace, "inbox": inbox, "moves": moves,
-            "conflicts": conflicts, "unknown": unknown, "in_place": in_place,
+            "conflicts": conflicts, "unknown": unknown,
+            "unknown_details": unknown_details, "structure_bad": structure_bad,
+            "in_place": in_place,
+            "counts": {"owned": owned_n, "structure_ok": struct_ok_n,
+                       "in_place": len(in_place)},
             "generated_at": dt.datetime.now().isoformat(timespec="seconds")}
+
+
+def summary_counts(result):
+    """报告首行的统一摘要：待移动 / 冲突 / 拿不准 / 结构不合规 / 已在位。"""
+    counts = result.get("counts") or {}
+    owned = counts.get("owned", 0)
+    struct_ok = counts.get("structure_ok", 0)
+    in_place = len(result.get("in_place", []))
+    return (f"待移动：{len(result['moves'])}　冲突：{len(result['conflicts'])}"
+            f"　拿不准：{len(result['unknown'])}　结构不合规：{len(result.get('structure_bad', []))}"
+            f"　已在位：{in_place + owned + struct_ok}"
+            f"（有主之树 {owned} + 结构合规 {struct_ok}" + (f" + 就地 {in_place}" if in_place else "") + "）")
 
 
 def render_md(result):
     out = ["# 整理核对报告", "",
            f"- 工作区：{result['workspace']}",
            f"- 时间：{result['generated_at']}",
-           f"- 待移动：{len(result['moves'])}　冲突：{len(result['conflicts'])}"
-           f"　拿不准：{len(result['unknown'])}　已在位：{len(result.get('in_place', []))}",
+           f"- {summary_counts(result)}",
            ""]
     if result["moves"]:
         out.append("## 待移动")
@@ -450,17 +565,23 @@ def render_md(result):
         out.append("## 冲突（只报告，不搬）")
         out += [f"- {c['source']} -> {c['target']}（{c['reason']}）" for c in result["conflicts"]]
         out.append("")
-    if result["unknown"]:
+    if result.get("structure_bad"):
+        out.append("## 结构不合规（需改规则或放 .organize-ignore，不自动搬）")
+        out += [f"- {s['source']}（{s['reason']}）" for s in result["structure_bad"]]
+        out.append("")
+    if result.get("unknown"):
         out.append("## 拿不准（建议进收件箱）")
-        out += [f"- {u}" for u in result["unknown"]]
+        details = {d.get("source"): d.get("reason", "") for d in result.get("unknown_details") or []}
+        for u in result["unknown"]:
+            why = details.get(u, "")
+            out.append(f"- {u}" + (f"（{why}）" if why else ""))
         out.append("")
     return "\n".join(out)
-
 
 def write_report(workspace, result):
     d = os.path.join(workspace, REPORTS_REL)
     os.makedirs(d, exist_ok=True)
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     base = os.path.join(d, stamp)
     with open(base + ".json", "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
@@ -483,52 +604,78 @@ def cmd_plan(args, config):
     print(f"规则：{decision['rule']}")
     print(f"把握度：{decision['confidence']}")
     print(f"理由：{decision['reason']}")
+    rc = 1 if decision.get("dest_error") else 0
+    if decision.get("confidence") == "low":
+        print("提示：把握度低，写文件前请用 --dest 指到确定的位置，或先补规则。")
     specs = load_structure(config)
     if specs:
-        # 看「落点」有没有结构约束：按算出来的目标位置判，而不是文件当前在哪
-        state, why = structure_eval(decision["target"], specs)
-        label = {"ok": "合规", "bad": "不合规", "miss": "未覆盖"}[state]
-        print(f"规格：{label}（{why}）")
-    return 1 if decision.get("dest_error") else 0
+        tgt = decision["target"]
+        if owned_hit(tgt, config) is not None:
+            print("规格：有主之树（不设结构约束）")
+        else:
+            state, why = structure_eval(tgt, specs)
+            label = {"ok": "合规", "bad": "不合规", "miss": "未覆盖"}[state]
+            print(f"规格：{label}（{why}）")
+            if state != "ok":
+                print("提示：落点不合规/未覆盖；先补 rules.toml 或 samples.toml，或用 --dest 指到合规位置。")
+                rc = 1
+    return rc
 
 
 def cmd_check(args, config):
     result = scan(args.workspace, config)
     print(f"工作区：{args.workspace}")
-    print(f"待移动：{len(result['moves'])}　冲突：{len(result['conflicts'])}"
-          f"　拿不准：{len(result['unknown'])}　已在位：{len(result.get('in_place', []))}")
+    print(summary_counts(result))
     for m in result["moves"][:20]:
         print(f"  移动: {m['source']} -> {m['target']}")
     if len(result["moves"]) > 20:
         print(f"  …… 还有 {len(result['moves']) - 20} 条")
     for c in result["conflicts"]:
         print(f"  冲突: {c['source']} -> {c['target']}（{c['reason']}）")
+    for s in result.get("structure_bad", [])[:20]:
+        print(f"  结构不合规: {s['source']}（{s['reason']}）")
+    if len(result.get("structure_bad", [])) > 20:
+        print(f"  …… 结构不合规还有 {len(result['structure_bad']) - 20} 条（见报告）")
+    details = {d.get("source"): d.get("reason", "") for d in result.get("unknown_details") or []}
     for u in result["unknown"][:20]:
-        print(f"  拿不准: {u}")
+        why = details.get(u, "")
+        print(f"  拿不准: {u}" + (f"（{why}）" if why else ""))
+    if len(result["unknown"]) > 20:
+        print(f"  …… 还有 {len(result['unknown']) - 20} 条")
     if not args.no_report:
         print(f"报告：{write_report(args.workspace, result)}")
     has_error = any(x.get("severity") == "error" for x in result["moves"] + result["conflicts"])
     return 3 if has_error else 0
 
+def _fill_placeholders(target, config):
+    """把规则目标里的占位符换成能过结构检查的样本值（只用于 lint 预检）。"""
+    chapters = list((config.get("chapters") or {}).keys())
+    chapter = chapters[0] if chapters else "未知章节"
+    return (str(target).replace("{chapter}", chapter)
+            .replace("{学年学期}", "2026-2027学年第一学期")
+            .replace("{考试}", "期中"))
 
-def _rule_target_segs(target):
-    return [p for p in str(target).strip("/").split("/") if p]
 
-
-def rule_target_covered(target, specs):
-    """规则目标是否被某条结构规格兜住（占位符按“任意一层”比较）。"""
-    segs = _rule_target_segs(target)
-    if not segs:
-        return True
-    for sp in specs:
-        s = sp["segs"]
-        if len(s) >= len(segs):
-            if all(_seg_match(p, a) for p, a in zip(s, segs)):
-                return True
-        elif all(_seg_match(p, a) for p, a in zip(s, segs)):
-            return True
-    return False
-
+def rule_target_problem(rule, specs, config):
+    """把规则目标真的按一个样本文件落一次结构检查；不合规返回提示文字，合规返回 None。"""
+    action = rule.get("action") or {}
+    target = str(action.get("target") or "").strip("/")
+    if not target or rule.get("requires_dest"):
+        return None
+    if owned_hit(target, config) is not None:
+        return None
+    f = rule.get("filter") or {}
+    exts = [str(x).lower() for x in (f.get("ext") or [])] or [".md"]
+    for ext in exts:
+        t = _fill_placeholders(target, config)
+        if ext == ".md" and action.get("md_to"):
+            t = t.rstrip("/") + "/" + str(action["md_to"]).strip("/")
+        rel = f"{t}/示例文件{ext}" if t else f"示例文件{ext}"
+        state, why = structure_eval(rel, specs)
+        if state != "ok":
+            return (f"路由有、结构不合规：规则 {rule.get('id')} 的 {ext} 样本会落到 {rel}，"
+                    f"结构判 {state}（{why}）")
+    return None
 
 def structure_lint(config, specs, workspace):
     """结构表交叉检查。返回 (errors, warnings)：errors 会让 lint 判失败。"""
@@ -546,17 +693,11 @@ def structure_lint(config, specs, workspace):
         if len(segs) <= 1 and len(sp["files"]) >= 2:
             warnings.append(f"结构写太宽：{sp['path']} 只有一层却允许 {len(sp['files'])} 类扩展名，"
                             "可能放行错位")
-    # 规则目标没被结构覆盖（有主之树内的目标不算：那几棵树整体放行）
+    # 规则目标要真的能把样本放进去（有主之树、requires_dest 除外）
     for rule in config.get("rules") or []:
-        action = rule.get("action") or {}
-        target = str(action.get("target") or "").strip("/")
-        if not target:
-            continue
-        if owned_hit(target, config) is not None:
-            continue
-        if not rule_target_covered(target, specs):
-            warnings.append(f"路由有、结构没管：规则 {rule.get('id')} 的目标 {target} "
-                            "没有被任何结构条目覆盖")
+        problem = rule_target_problem(rule, specs, config)
+        if problem:
+            warnings.append(problem)
     return errors, warnings
 
 
@@ -613,11 +754,43 @@ def cmd_lint(args, config):
     return 1 if (fail or grabbed or stay_fail or errors) else 0
 
 
+def _write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _read_json(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _prune_emptied(workspace, sources):
+    """只删本次搬空的目录（及其空上级），不再全工作区扫。"""
+    cand = set()
+    for rel in sources:
+        d = os.path.dirname(str(rel).replace("\\", "/"))
+        while d:
+            cand.add(d)
+            d = os.path.dirname(d)
+    for d in sorted(cand, key=lambda x: (-x.count("/"), x)):
+        if not _inside_workspace(workspace, d):
+            continue
+        full = os.path.join(workspace, d.replace("/", os.sep))
+        try:
+            if os.path.isdir(full) and not os.listdir(full):
+                os.rmdir(full)
+                print(f"  已删除空目录: {d}")
+        except OSError:
+            pass
+
+
 def cmd_apply(args, config):
     workspace = args.workspace
     lock = os.path.join(workspace, LOCK_REL)
     if os.path.exists(lock):
-        eprint(f"错误：已有搬运锁：{lock}（可能有另一个会话在搬，或上次异常退出）")
+        eprint(f"错误：已有搬运锁：{lock}（可能有另一个会话在搬，或上次异常退出；确认后可手动删除）")
         return 2
     if args.dry_run:
         result = scan(workspace, config)
@@ -629,15 +802,25 @@ def cmd_apply(args, config):
         eprint("错误：apply 需要 --dry-run 或 --from-report <报告.json>")
         return 2
     try:
-        with open(args.from_report, encoding="utf-8") as f:
-            result = json.load(f)
+        result = _read_json(args.from_report)
     except Exception as ex:
         eprint(f"错误：报告无法读取：{args.from_report}：{ex}")
         return 2
+    report_ws = result.get("workspace")
+    if not report_ws or _norm_path(report_ws) != _norm_path(workspace):
+        eprint(f"错误：报告的工作区与本工作区不一致：{report_ws}")
+        return 2
     moves = result.get("moves") or []
     for m in moves:
-        src = os.path.join(workspace, m["source"])
-        dst = os.path.join(workspace, m["target"])
+        src_rel = str(m.get("source", ""))
+        dst_rel = str(m.get("target", ""))
+        if (not src_rel or not dst_rel
+                or not _inside_workspace(workspace, src_rel)
+                or not _inside_workspace(workspace, dst_rel)):
+            eprint(f"错误：报告里的路径越出工作区：{src_rel} -> {dst_rel}")
+            return 2
+        src = os.path.join(workspace, src_rel)
+        dst = os.path.join(workspace, dst_rel)
         if not os.path.isfile(src):
             eprint(f"错误：报告过期，源文件不存在：{m['source']}")
             return 2
@@ -648,13 +831,24 @@ def cmd_apply(args, config):
         if st.st_size != m.get("size") or int(st.st_mtime) != m.get("mtime"):
             eprint(f"错误：报告过期，文件已变化：{m['source']}")
             return 2
+    if not moves:
+        print("整理完成：移动 0 个")
+        return 0
     os.makedirs(os.path.dirname(lock), exist_ok=True)
     with open(lock, "w", encoding="utf-8") as f:
-        f.write(str(os.getpid()))
+        f.write(f"{os.getpid()} {dt.datetime.now().isoformat(timespec='seconds')}")
     jdir = os.path.join(workspace, JOURNAL_REL)
-    os.makedirs(jdir, exist_ok=True)
+    bdir = os.path.join(jdir, "batches")
+    os.makedirs(bdir, exist_ok=True)
+    batch_id = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    batch_path = os.path.join(bdir, batch_id + ".json")
+    batch = {"id": batch_id, "workspace": workspace,
+             "started_at": dt.datetime.now().isoformat(timespec="seconds"),
+             "records": []}
+    _write_json(batch_path, batch)
+    last_path = os.path.join(jdir, "last.json")
     journal = os.path.join(jdir, dt.datetime.now().strftime("%Y%m%d") + ".jsonl")
-    done = []
+    done = batch["records"]
     try:
         for m in moves:
             src = os.path.join(workspace, m["source"])
@@ -663,37 +857,58 @@ def cmd_apply(args, config):
             shutil.move(src, dst)
             rec = {**m, "time": dt.datetime.now().isoformat(timespec="seconds"), "ok": True}
             done.append(rec)
+            _write_json(batch_path, batch)
+            _write_json(last_path, done)
             with open(journal, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             print(f"  已移动: {m['source']} -> {m['target']}")
         if args.prune_empty:
-            for dirpath, _dirnames, _filenames in os.walk(workspace, topdown=False):
-                if dirpath == workspace or "/.organize" in dirpath:
-                    continue
-                try:
-                    if not os.listdir(dirpath):
-                        os.rmdir(dirpath)
-                        print(f"  已删除空目录: {os.path.relpath(dirpath, workspace)}")
-                except OSError:
-                    pass
-        with open(os.path.join(jdir, "last.json"), "w", encoding="utf-8") as f:
-            json.dump(done, f, ensure_ascii=False, indent=2)
+            _prune_emptied(workspace, [m["source"] for m in done])
+        print(f"整理完成：移动 {len(done)} 个；批次 {batch_id}（撤回：undo --batch {batch_id}）")
+        return 0
+    except Exception as ex:
+        eprint(f"错误：搬运中断，已移动 {len(done)} 个；可用 undo --batch {batch_id} 撤回：{ex}")
+        return 1
     finally:
         if os.path.exists(lock):
             os.remove(lock)
-    print(f"整理完成：移动 {len(done)} 个")
-    return 0
 
 
 def cmd_undo(args, config):
     workspace = args.workspace
-    last = os.path.join(workspace, JOURNAL_REL, "last.json")
-    if not os.path.isfile(last):
-        eprint("错误：没有可撤回的记录（找不到 last.json）")
+    jdir = os.path.join(workspace, JOURNAL_REL)
+    last = os.path.join(jdir, "last.json")
+    batch = None
+    batch_path = ""
+    batch_id = getattr(args, "batch", "") or ""
+    if batch_id:
+        batch_path = os.path.join(jdir, "batches", batch_id + ".json")
+        if not os.path.isfile(batch_path):
+            eprint(f"错误：找不到批次记录：{batch_id}")
+            return 2
+        try:
+            batch = _read_json(batch_path)
+        except Exception as ex:
+            eprint(f"错误：批次记录无法读取：{ex}")
+            return 2
+        records = batch.get("records") or []
+    else:
+        if not os.path.isfile(last):
+            eprint("错误：没有可撤回的记录（找不到 last.json）")
+            return 2
+        try:
+            records = _read_json(last)
+        except Exception as ex:
+            eprint(f"错误：撤回记录无法读取：{ex}")
+            return 2
+    if not records:
+        eprint("错误：记录里没有可撤回的移动")
         return 2
-    with open(last, encoding="utf-8") as f:
-        records = json.load(f)
     for r in records:
+        if (not _inside_workspace(workspace, r.get("target", ""))
+                or not _inside_workspace(workspace, r.get("source", ""))):
+            eprint(f"错误：记录里的路径越出工作区：{r.get('target')}")
+            return 2
         dst = os.path.join(workspace, r["target"])
         src = os.path.join(workspace, r["source"])
         if not os.path.isfile(dst):
@@ -705,22 +920,40 @@ def cmd_undo(args, config):
     for r in reversed(records):
         shutil.move(os.path.join(workspace, r["target"]), os.path.join(workspace, r["source"]))
         print(f"  已撤回: {r['target']} -> {r['source']}")
-    os.remove(last)
+    if batch is not None:
+        batch["undone_at"] = dt.datetime.now().isoformat(timespec="seconds")
+        _write_json(batch_path, batch)
+    if os.path.isfile(last):
+        try:
+            current = _read_json(last)
+        except Exception:
+            current = None
+        if batch is None or current == records:
+            os.remove(last)
+    print(f"撤回完成：{len(records)} 个")
     return 0
 
 
 def cmd_archive(args, config):
     workspace = args.workspace
+    base = os.path.abspath(workspace)
     d = os.path.abspath(os.path.join(workspace, args.dir))
-    if not d.startswith(os.path.abspath(workspace) + os.sep) or not os.path.isdir(d):
+    if not d.startswith(base + os.sep) or not os.path.isdir(d):
         eprint(f"错误：目录不存在或不在工作区内：{args.dir}")
         return 2
+    rel = os.path.relpath(d, base).replace(os.sep, "/")
+    if rel.startswith(".organize/") or rel == ".organize" or "/" not in rel:
+        eprint("错误：只能归档工作区内的子目录（不能是工作区根、顶层分区或 .organize）")
+        return 2
+    marker = os.path.join(d, ".archived")
+    if os.path.exists(marker):
+        eprint(f"错误：这个目录已经有 .archived 标记：{rel}")
+        return 2
     text = f"归档原因：{args.reason}\n归档日期：{dt.date.today().isoformat()}\n"
-    with open(os.path.join(d, ".archived"), "w", encoding="utf-8") as f:
+    with open(marker, "w", encoding="utf-8") as f:
         f.write(text)
-    print(f"已归档标记：{os.path.relpath(os.path.join(d, '.archived'), workspace)}")
+    print(f"已归档标记：{os.path.relpath(marker, workspace)}")
     return 0
-
 
 def cmd_selftest(args, config):
     general = config.get("general") or {}
@@ -731,7 +964,8 @@ def cmd_selftest(args, config):
             fn = str(ex.get("file", ""))
             expected = str(ex.get("to", "")).strip("/")
             info = classify(os.path.basename(fn), fn, config)
-            actual = (os.path.dirname(info["target"]) if info else inbox).strip("/")
+            target = info.get("target") if info else None
+            actual = (os.path.dirname(target) if target else inbox).strip("/")
             if actual == expected:
                 ok += 1
             else:
@@ -783,7 +1017,7 @@ def main(argv=None):
             argv = ["check"] + [a for a in argv if a != "--check"]
         elif "--apply" in argv:
             argv = ["apply"] + [a for a in argv if a != "--apply"]
-    parser = argparse.ArgumentParser(description="工作文件自动整理引擎 v5.2")
+    parser = argparse.ArgumentParser(description="工作文件自动整理引擎 v5.3")
     common = argparse.ArgumentParser(add_help=False)
     add_common(common)
     sub = parser.add_subparsers(dest="cmd")
@@ -796,7 +1030,8 @@ def main(argv=None):
     sa = sub.add_parser("apply", parents=[common])
     sa.add_argument("--dry-run", action="store_true"); sa.add_argument("--from-report", default="")
     sa.add_argument("--prune-empty", action="store_true")
-    sub.add_parser("undo", parents=[common])
+    su = sub.add_parser("undo", parents=[common]); su.add_argument("--batch", default="",
+        help="撤回指定批次的移动（批次号在 apply 输出里）")
     sr = sub.add_parser("archive", parents=[common]); sr.add_argument("dir"); sr.add_argument("--reason", default="未说明")
     sub.add_parser("selftest", parents=[common])
     sub.add_parser("validate", parents=[common])
